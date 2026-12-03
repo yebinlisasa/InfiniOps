@@ -1,12 +1,17 @@
 #ifndef INFINI_OPS_ASCEND_GEMM_KERNEL_H_
 #define INFINI_OPS_ASCEND_GEMM_KERNEL_H_
 
+#include <cstdint>
+#include <stdexcept>
+#include <vector>
+
 #include "acl/acl.h"
 #include "aclnn/aclnn_base.h"
 #include "aclnnop/aclnn_addmm.h"
 #include "aclnnop/aclnn_baddbmm.h"
 #include "base/gemm.h"
 #include "native/ascend/common.h"
+#include "native/ascend/error_.h"
 #include "native/ascend/workspace_pool_.h"
 #include "operator.h"
 
@@ -51,6 +56,7 @@ class Operator<Gemm, Device::Type::kAscend> : public Gemm {
     b_cache_.release();
     out_cache_.release();
 
+    if (executor_) aclDestroyAclOpExecutor(executor_);
     if (alpha_scalar_) aclDestroyScalar(alpha_scalar_);
     if (beta_scalar_) aclDestroyScalar(beta_scalar_);
   }
@@ -69,34 +75,80 @@ class Operator<Gemm, Device::Type::kAscend> : public Gemm {
     auto t_b = b_cache_.get(const_cast<void*>(b.data()));
     auto t_out = out_cache_.get(y.data());
 
+    // `aclOpExecutor` bakes the operand shapes at `GetWorkspaceSize` time.
+    // A `Gemm` operator instance is reused across calls that differ only in
+    // token count, so the executor MUST be rebuilt whenever the operand shape
+    // changes; otherwise `aclSetInputTensorAddr` pairs a stale shape
+    // descriptor with a freshly shaped tensor and the request wedges inside
+    // `aclnnAddmm` without any error being surfaced.
+    if (executor_ &&
+        (ShapeDiffers(a, cached_a_shape_) || ShapeDiffers(y, cached_y_shape_))) {
+      aclDestroyAclOpExecutor(executor_);
+      executor_ = nullptr;
+      ws_size_ = 0;
+    }
+
     if (!executor_) {
+      aclnnStatus status = ACL_SUCCESS;
       if (batched_) {
-        aclnnBaddbmmGetWorkspaceSize(t_self, t_a, t_b, beta_scalar_,
-                                     alpha_scalar_, t_out, 0, &ws_size_,
-                                     &executor_);
+        status = aclnnBaddbmmGetWorkspaceSize(t_self, t_a, t_b, beta_scalar_,
+                                              alpha_scalar_, t_out, 0,
+                                              &ws_size_, &executor_);
       } else {
-        aclnnAddmmGetWorkspaceSize(t_self, t_a, t_b, beta_scalar_,
-                                   alpha_scalar_, t_out, 0, &ws_size_,
-                                   &executor_);
+        status = aclnnAddmmGetWorkspaceSize(t_self, t_a, t_b, beta_scalar_,
+                                            alpha_scalar_, t_out, 0,
+                                            &ws_size_, &executor_);
       }
-      aclSetAclOpExecutorRepeatable(executor_);
+      ascend::CheckAcl(status, "Gemm workspace query");
+      ascend::CheckAcl(aclSetAclOpExecutorRepeatable(executor_),
+                       "Gemm repeatable executor");
+      cached_a_shape_ = ShapeOf(a);
+      cached_y_shape_ = ShapeOf(y);
     } else {
-      aclSetInputTensorAddr(executor_, 0, t_self, y.data());
-      aclSetInputTensorAddr(executor_, 1, t_a, const_cast<void*>(a.data()));
-      aclSetInputTensorAddr(executor_, 2, t_b, const_cast<void*>(b.data()));
-      aclSetOutputTensorAddr(executor_, 0, t_out, y.data());
+      ascend::CheckAcl(aclSetInputTensorAddr(executor_, 0, t_self, y.data()),
+                       "Gemm input 0 address");
+      ascend::CheckAcl(
+          aclSetInputTensorAddr(executor_, 1, t_a, const_cast<void*>(a.data())),
+          "Gemm input 1 address");
+      ascend::CheckAcl(
+          aclSetInputTensorAddr(executor_, 2, t_b, const_cast<void*>(b.data())),
+          "Gemm input 2 address");
+      ascend::CheckAcl(aclSetOutputTensorAddr(executor_, 0, t_out, y.data()),
+                       "Gemm output address");
     }
 
     auto& arena = ascend::GetWorkspacePool().Ensure(stream, ws_size_);
-
-    if (batched_) {
-      aclnnBaddbmm(arena.buf, ws_size_, executor_, stream);
-    } else {
-      aclnnAddmm(arena.buf, ws_size_, executor_, stream);
+    if (ws_size_ > 0 && (arena.buf == nullptr || arena.capacity < ws_size_)) {
+      throw std::runtime_error(
+          "Gemm workspace pool returned an undersized arena");
     }
+
+    aclnnStatus exec_status = ACL_SUCCESS;
+    if (batched_) {
+      exec_status = aclnnBaddbmm(arena.buf, ws_size_, executor_, stream);
+    } else {
+      exec_status = aclnnAddmm(arena.buf, ws_size_, executor_, stream);
+    }
+    ascend::CheckAcl(exec_status, "Gemm execution");
   }
 
  private:
+  static std::vector<int64_t> ShapeOf(const Tensor& t) {
+    std::vector<int64_t> out;
+    for (std::size_t d = 0; d < t.ndim(); ++d) {
+      out.push_back(static_cast<int64_t>(t.size(d)));
+    }
+    return out;
+  }
+
+  static bool ShapeDiffers(const Tensor& t, const std::vector<int64_t>& cached) {
+    if (cached.size() != t.ndim()) return true;
+    for (std::size_t d = 0; d < cached.size(); ++d) {
+      if (cached[d] != static_cast<int64_t>(t.size(d))) return true;
+    }
+    return false;
+  }
+
   bool batched_;
 
   float alpha_val_;
@@ -118,6 +170,10 @@ class Operator<Gemm, Device::Type::kAscend> : public Gemm {
   mutable aclOpExecutor* executor_ = nullptr;
 
   mutable uint64_t ws_size_ = 0;
+
+  mutable std::vector<int64_t> cached_a_shape_;
+
+  mutable std::vector<int64_t> cached_y_shape_;
 };
 
 }  // namespace infini::ops

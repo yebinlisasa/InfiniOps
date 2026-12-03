@@ -20,9 +20,13 @@ inline bool IsAscend310P() {
 
 inline void CheckAcl(int64_t status, const char* operation) {
   if (status != ACL_SUCCESS) {
+    // Surface the CANN-provided reason, not just the numeric status.
+    const char* recent = aclGetRecentErrMsg();
     throw std::runtime_error(std::string(operation) +
                              " failed with ACL status " +
-                             std::to_string(status));
+                             std::to_string(status) +
+                             " | aclGetRecentErrMsg: " +
+                             (recent ? recent : "(null)"));
   }
 }
 

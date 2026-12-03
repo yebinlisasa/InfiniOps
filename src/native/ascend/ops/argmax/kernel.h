@@ -3,20 +3,30 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
+#include <stdexcept>
+#include <vector>
 
 #include "acl/acl.h"
 #include "aclnn/aclnn_base.h"
-#include "aclnnop/aclnn_argmax.h"
-#include "aclnnop/aclnn_cast.h"
+#include "aclnnop/aclnn_max_dim.h"
 #include "base/argmax.h"
 #include "native/ascend/common.h"
+#include "native/ascend/error_.h"
 #include "native/ascend/workspace_pool_.h"
 #include "operator.h"
 
 namespace infini::ops {
 
-// Greedy sampling reduction for one contiguous vocabulary vector. CANN
-// ArgMax does not accept BF16, so that dtype is promoted before reduction.
+// Greedy sampling reduction along the vocabulary dimension.
+//
+// `aclnnArgMax` accepts only FLOAT and FLOAT16, which forced a manual BF16
+// promotion buffer built through `aclCreateTensor`. That descriptor was
+// rejected by the framework with ACLNN_ERR_PARAM_INVALID (161001) even though
+// the very same view/storage/dtype/dim combination is accepted by the
+// framework's own tensor construction, so the reduction now goes through
+// `aclnnMaxDim`, which takes BFLOAT16 directly. Keeping the input as the
+// caller's own descriptor removes the promotion buffer entirely.
 template <>
 class Operator<Argmax, Device::Type::kAscend> : public Argmax {
  public:
@@ -24,15 +34,18 @@ class Operator<Argmax, Device::Type::kAscend> : public Argmax {
            const bool keepdim, Tensor out)
       : Argmax(input, dim, keepdim, out),
         input_cache_(input),
-        out_cache_(out),
-        use_cast_(input.dtype() == DataType::kBFloat16) {
-    const bool one_row = input.ndim() == 1 && !dim.has_value();
+        out_cache_(out) {
+    // Accepted forms: a rank-1 vocabulary row (implicit or explicit dim 0), or
+    // `[rows, vocab]` reduced along dim 1. The index tensor carries one element
+    // per row and stays at least rank 1 because a rank-0 `out` is rejected.
+    const bool one_row =
+        input.ndim() == 1 &&
+        (!dim.has_value() || *dim == 0 || *dim == -1);
     const bool batched_rows = input.ndim() == 2 && dim.has_value() &&
                               (*dim == 1 || *dim == -1);
     assert((one_row || batched_rows) && input.numel() > 0 &&
-           input.IsContiguous() && !keepdim &&
-           (one_row ? (out.ndim() == 0 && out.numel() == 1)
-                    : (out.ndim() == 1 && out.numel() == input.size(0))) &&
+           input.IsContiguous() && !keepdim && out.ndim() == 1 &&
+           out.numel() == input.size(0) &&
            out.dtype() == DataType::kInt64 &&
            (input.dtype() == DataType::kFloat16 ||
             input.dtype() == DataType::kBFloat16 ||
@@ -40,15 +53,23 @@ class Operator<Argmax, Device::Type::kAscend> : public Argmax {
            "Ascend `Argmax` provider supports contiguous float rows");
     reduction_dim_ = one_row ? 0 : static_cast<int64_t>(input.ndim() - 1);
 
-    if (use_cast_) {
-      std::vector<int64_t> cast_shape(input.shape().begin(), input.shape().end());
-      const auto bytes = input.numel() * sizeof(float);
-      auto ret = aclrtMalloc(&cast_data_, bytes, ACL_MEM_MALLOC_NORMAL_ONLY);
-      assert(ret == ACL_SUCCESS &&
-             "Ascend `Argmax` failed to allocate BF16 promotion buffer");
-      cast_cache_ = ascend::AclTensorCache(
-          std::move(cast_shape), ACL_FLOAT, cast_data_);
-    }
+    // `aclnnMaxDim` reports both the maximum and its index. Only the index is
+    // consumed here, so the value output is a small scratch buffer. It must use
+    // the same dtype and shape as `self` reduced with keepdim=true, otherwise
+    // the framework rejects the pair with ACLNN_ERR_PARAM_INVALID (161002).
+    const auto value_count = std::max<int64_t>(1, out.numel());
+    const auto value_bytes =
+        value_count * static_cast<int64_t>(input.dtype() == DataType::kFloat32
+                                               ? 4
+                                               : 2);
+    ascend::CheckAcl(
+        aclrtMalloc(&values_data_, value_bytes, ACL_MEM_MALLOC_NORMAL_ONLY),
+        "Argmax value buffer allocation");
+    // Rank-1 `[rows]` shape keeps the descriptor rank >= 1 so `aclCreateTensor`
+    // cannot fall back to a null tensor (surfacing as 161001).
+    values_cache_ = ascend::AclTensorCache(
+        std::vector<int64_t>{value_count}, ascend::ToAclDtype(input.dtype()),
+        values_data_);
   }
 
   ~Operator() {
@@ -56,10 +77,8 @@ class Operator<Argmax, Device::Type::kAscend> : public Argmax {
 
     input_cache_.release();
     out_cache_.release();
-    if (use_cast_) {
-      cast_cache_.release();
-      aclrtFree(cast_data_);
-    }
+    values_cache_.release();
+    aclrtFree(values_data_);
   }
 
   bool capture_safe() const override { return true; }
@@ -71,59 +90,43 @@ class Operator<Argmax, Device::Type::kAscend> : public Argmax {
     auto stream = static_cast<aclrtStream>(stream_);
     auto t_input = input_cache_.get(const_cast<void*>(input.data()));
     auto t_out = out_cache_.get(out.data());
-    aclTensor* t_arg_input = t_input;
+    auto t_values = values_cache_.get(values_data_);
 
-    if (use_cast_) {
-      auto t_cast = cast_cache_.get(cast_data_);
-      t_arg_input = t_cast;
-      if (!cast_executor_) {
-        auto ret = aclnnCastGetWorkspaceSize(t_input, ACL_FLOAT, t_cast,
-                                             &cast_ws_size_, &cast_executor_);
-        assert(ret == ACL_SUCCESS &&
-               "Ascend `Argmax` BF16 cast workspace query failed");
-        aclSetAclOpExecutorRepeatable(cast_executor_);
-      } else {
-        aclSetInputTensorAddr(cast_executor_, 0, t_input,
-                              const_cast<void*>(input.data()));
-        aclSetOutputTensorAddr(cast_executor_, 0, t_cast, cast_data_);
-      }
-    }
+    // The executor is built for this call only. `aclSetAclOpExecutorRepeatable`
+    // is not relied on: when the framework declines it the executor is released
+    // inside the first run, and reusing it then double-frees.
+    aclOpExecutor* executor = nullptr;
+    uint64_t ws_size = 0;
+    // A rank-0 output cannot be described by `aclCreateTensor` (it returns a
+    // null tensor, which surfaces as ACLNN_ERR_PARAM_NULLPTR 161001), so the
+    // reduced dimension is kept: `[vocab]` with dim 0 and keepdim=true yields a
+    // rank-1 `[1]` result that matches the caller's index tensor exactly.
+    ascend::CheckAcl(
+        aclnnMaxDimGetWorkspaceSize(t_input, reduction_dim_, true, t_values,
+                                    t_out, &ws_size, &executor),
+        "Argmax workspace query");
 
-    if (!argmax_executor_) {
-      auto ret = aclnnArgMaxGetWorkspaceSize(
-            t_arg_input, reduction_dim_, false, t_out, &argmax_ws_size_,
-            &argmax_executor_);
-      assert(ret == ACL_SUCCESS && "Ascend `Argmax` workspace query failed");
-      aclSetAclOpExecutorRepeatable(argmax_executor_);
-    } else {
-      auto arg_input_data = use_cast_ ? cast_data_ : input.data();
-      aclSetInputTensorAddr(argmax_executor_, 0, t_arg_input,
-                            const_cast<void*>(arg_input_data));
-      aclSetOutputTensorAddr(argmax_executor_, 0, t_out, out.data());
-    }
-
-    auto workspace_size = std::max(cast_ws_size_, argmax_ws_size_);
-    auto& arena = ascend::GetWorkspacePool().Ensure(stream, workspace_size);
-    if (use_cast_) {
-      auto ret = aclnnCast(arena.buf, cast_ws_size_, cast_executor_, stream);
-      assert(ret == ACL_SUCCESS && "Ascend `Argmax` BF16 cast failed");
-    }
-    auto ret =
-        aclnnArgMax(arena.buf, argmax_ws_size_, argmax_executor_, stream);
-    assert(ret == ACL_SUCCESS && "Ascend `Argmax` execution failed");
+    // `WorkspacePool::Ensure` leaves `arena.buf` null when the requested size
+    // is zero (`NextCapacity` returns 0 and nothing is allocated), and the
+    // framework rejects a null workspace even when it declares none: the
+    // reduction then fails with ACLNN_ERR_PARAM_NULLPTR (161001). Request a
+    // minimal arena so the pointer handed to the executor is always valid.
+    const uint64_t arena_bytes = ws_size > 0 ? ws_size : kMinWorkspaceBytes;
+    auto& arena = ascend::GetWorkspacePool().Ensure(
+        stream, arena_bytes, "argmax_reduce_workspace");
+    ascend::CheckAcl(aclnnMaxDim(arena.buf, ws_size, executor, stream),
+                     "Argmax execution");
+    aclDestroyAclOpExecutor(executor);
   }
 
  private:
+  static constexpr uint64_t kMinWorkspaceBytes = 64;
+
   mutable ascend::AclTensorCache input_cache_;
   mutable ascend::AclTensorCache out_cache_;
-  mutable ascend::AclTensorCache cast_cache_;
-  bool use_cast_{false};
-  void* cast_data_{nullptr};
+  mutable ascend::AclTensorCache values_cache_;
+  void* values_data_{nullptr};
   int64_t reduction_dim_{0};
-  mutable aclOpExecutor* cast_executor_{nullptr};
-  mutable uint64_t cast_ws_size_{0};
-  mutable aclOpExecutor* argmax_executor_{nullptr};
-  mutable uint64_t argmax_ws_size_{0};
 };
 
 }  // namespace infini::ops

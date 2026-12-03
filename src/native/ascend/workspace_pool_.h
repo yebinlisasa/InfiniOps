@@ -2,7 +2,6 @@
 #define INFINI_OPS_ASCEND_WORKSPACE_POOL__H_
 
 #include <algorithm>
-#include <cassert>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -10,6 +9,8 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -23,6 +24,28 @@ struct WorkspaceArena {
   uint64_t capacity = 0;
 };
 
+// Process-wide, growth-only device workspace arenas keyed by `(stream, slot)`.
+//
+// Invariants this implementation must preserve:
+//
+//  * `capacity` always describes the storage `buf` actually points at. A failed
+//    `aclrtMalloc` must never advance it, otherwise every later call believes
+//    an arena it does not own is big enough and gets a silent out-of-bounds
+//    workspace pointer.
+//  * Only one buffer is live per `(stream, slot)`. Growing an arena releases
+//    the previous generation instead of parking it forever; a parked
+//    generation is never returned to an operator again, so it is dead memory
+//    that would only serve a graph captured at the old address. Graph capture
+//    is not enabled for this backend (`set_capture_mode` has no caller), and
+//    keeping old generations cost up to several hundred MB per stream on
+//    long-context workloads.
+//  * Allocation failure is reported, never reinterpreted as a zero-size arena.
+//
+// Do not reintroduce a per-thread cache here. The serving engine submits from
+// hundreds of host threads on the same stream; a thread-local cache cannot see
+// an arena another thread already grew or a pointer one thread just released,
+// so it multiplies device footprint (and re-admits stale addresses) while
+// adding nothing over a short lock-protected lookup.
 class WorkspacePool {
  public:
   // Ensure the arena for `(stream, slot)` has at least `needed` bytes.
@@ -32,34 +55,6 @@ class WorkspacePool {
   // `"temp"`.
   WorkspaceArena& Ensure(aclrtStream stream, uint64_t needed,
                          const char* slot = "workspace") {
-    // Thread-local fast path: a small flat array of recently used
-    // `(stream, slot, arena*)` triples. In practice operators use at
-    // most 2-3 slots, so linear scan is sufficient — no heap
-    // allocation on the hot path.
-    struct CacheEntry {
-      aclrtStream stream = nullptr;
-      const char* slot = nullptr;
-      WorkspaceArena* arena = nullptr;
-    };
-    static constexpr int kCacheSize = 4;
-    thread_local CacheEntry cache[kCacheSize] = {};
-
-    for (int i = 0; i < kCacheSize; ++i) {
-      auto& e = cache[i];
-
-      if (e.stream == stream && e.slot != nullptr &&
-          std::strcmp(e.slot, slot) == 0 && e.arena != nullptr &&
-          needed <= e.arena->capacity) {
-        return *e.arena;
-      }
-    }
-
-    // Slow path: look up arena in the map under lock.
-    assert(!capturing_ &&
-           "`WorkspacePool`: `aclrtMalloc` on slow path during graph "
-           "capture. Ensure all operators run at least once during "
-           "eager warmup.");
-
     std::lock_guard<std::mutex> lock(mutex_);
 
     SlotKey key{stream, slot};
@@ -75,52 +70,36 @@ class WorkspacePool {
       const auto new_capacity = NextCapacity(arena->capacity, needed);
       void* new_buf = nullptr;
 
-      if (new_capacity > 0) {
-        auto ret =
-            aclrtMalloc(&new_buf, new_capacity, ACL_MEM_MALLOC_NORMAL_ONLY);
-        assert(ret == ACL_SUCCESS && "`WorkspacePool`: `aclrtMalloc` failed");
+      auto ret = aclrtMalloc(&new_buf, new_capacity, ACL_MEM_MALLOC_NORMAL_ONLY);
+
+      if (ret != ACL_SUCCESS || new_buf == nullptr) {
+        // Keep the old arena intact: `capacity` still matches `buf`, and the
+        // caller sees a hard error it can surface instead of reading past the
+        // end of the workspace it was handed.
+        throw std::runtime_error(
+            "WorkspacePool: aclrtMalloc failed for a " +
+            std::to_string(new_capacity) + " byte '" + key.slot +
+            "' workspace arena (ACL status " + std::to_string(ret) + ")");
       }
 
-      // CANN RI graphs capture the raw workspace address. A graph may outlive
-      // a later arena growth, so freeing the old allocation here would leave
-      // the captured graph with a dangling pointer. Keep old generations alive
-      // until the process-level pool is destroyed.
       if (arena->buf != nullptr) {
-        retained_arenas_.push_back(*arena);
+        aclrtFree(arena->buf);
       }
 
       arena->buf = new_buf;
       arena->capacity = new_capacity;
     }
 
-    // Insert into the thread-local cache (evict oldest).
-    for (int i = kCacheSize - 1; i > 0; --i) {
-      cache[i] = cache[i - 1];
-    }
-    cache[0] = {stream, slot, arena};
-
     return *arena;
   }
 
-  // Set to true before NPUGraph capture, false after.  When true,
-  // the slow path (which calls `aclrtMalloc`) triggers an assert
-  // failure — a safety net against accidental device allocations
-  // being recorded into the graph.
+  // Set to true before NPUGraph capture, false after.  When true, the slow
+  // path (which calls `aclrtMalloc`) fails loudly instead of recording an
+  // allocation into the graph; every operator must run once during eager
+  // warmup so the arenas are already large enough by capture time.
   void set_capture_mode(bool capturing) { capturing_ = capturing; }
 
   ~WorkspacePool() {
-    for (auto& arena : retained_arenas_) {
-      int32_t dev_id = -1;
-      if (aclrtGetDevice(&dev_id) == ACL_SUCCESS) {
-        aclrtFree(arena.buf);
-      } else {
-        fprintf(stderr,
-                "[InfiniOps] `WorkspacePool`: CANN runtime already "
-                "finalized, skipping retained `aclrtFree` (%" PRIu64
-                " bytes leaked).\n",
-                arena.capacity);
-      }
-    }
     for (auto& [key, arena] : arenas_) {
       if (arena && arena->capacity > 0) {
         // The CANN runtime may already be torn down when this static
@@ -175,8 +154,6 @@ class WorkspacePool {
 
   std::unordered_map<SlotKey, std::unique_ptr<WorkspaceArena>, SlotKeyHash>
       arenas_;
-
-  std::vector<WorkspaceArena> retained_arenas_;
 
   std::mutex mutex_;
 

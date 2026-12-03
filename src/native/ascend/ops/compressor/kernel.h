@@ -36,7 +36,7 @@ class Operator<Compressor, Device::Type::kAscend, 0> : public Compressor {
         wgate.dtype() != DataType::kBFloat16 ||
         state_cache.dtype() != DataType::kFloat32 ||
         ape.dtype() != DataType::kFloat32 ||
-        norm_weight.dtype() != DataType::kBFloat16 ||
+        norm_weight.dtype() != DataType::kFloat32 ||
         (rope_sin.dtype() != DataType::kBFloat16 &&
          rope_sin.dtype() != DataType::kFloat32) ||
         rope_cos.dtype() != rope_sin.dtype() ||
