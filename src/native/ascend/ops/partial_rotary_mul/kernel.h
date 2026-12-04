@@ -56,7 +56,7 @@ class Operator<PartialRotaryMul, Device::Type::kAscend, 0>
     }
     ascend::CheckAcl(aclnnInplacePartialRotaryMulGetWorkspaceSize(
                          t_x_, t_cos_, t_sin_, mode, slice_array_,
-                         &workspace_size_, &executor_),
+                         /*negateSin*/ false, &workspace_size_, &executor_),
                      "PartialRotaryMul workspace query");
     ascend::CheckAcl(aclSetAclOpExecutorRepeatable(executor_),
                      "PartialRotaryMul repeatable executor");

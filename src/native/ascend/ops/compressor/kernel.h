@@ -2,6 +2,8 @@
 #define INFINI_OPS_ASCEND_COMPRESSOR_KERNEL_H_
 
 #include <stdexcept>
+#include <cstdio>
+#include <cstdlib>
 
 #include "base/compressor.h"
 #include "operator.h"
@@ -50,6 +52,7 @@ class Operator<Compressor, Device::Type::kAscend, 0> : public Compressor {
         start_pos.ndim() != 1 || rope_head_dim <= 0 ||
         compress_ratio <= 0 || coff <= 0 || norm_eps < 0.0 ||
         rotary_mode < 0 || rotary_mode > 3 || cache_mode != 1) {
+      std::fprintf(stderr, "[CMP_DIAG] FAIL at dtype/ndim/scalar block\n");
       return false;
     }
 
@@ -65,6 +68,7 @@ class Operator<Compressor, Device::Type::kAscend, 0> : public Compressor {
         !rope_sin.IsContiguous() || !rope_cos.IsContiguous() ||
         !state_block_table.IsContiguous() || !cu_seqlens.IsContiguous() ||
         !start_pos.IsContiguous()) {
+      std::fprintf(stderr, "[CMP_DIAG] FAIL at device/contig block\n");
       return false;
     }
 
@@ -82,6 +86,15 @@ class Operator<Compressor, Device::Type::kAscend, 0> : public Compressor {
         state_cache.shape()[2] != 2 * compressed_dim ||
         cu_seqlens.shape()[0] < 2 || start_pos.shape()[0] < 1 ||
         state_block_table.shape()[0] < start_pos.shape()[0]) {
+      std::fprintf(stderr,
+          "[CMP_DIAG] FAIL at shape block: hidden=%llu head_dim=%llu "
+          "compressed_dim=%llu rope_head_dim=%lld compress_ratio=%lld "
+          "statec_dim2=%llu need=%llu\n",
+          (unsigned long long)hidden, (unsigned long long)head_dim,
+          (unsigned long long)compressed_dim, (long long)rope_head_dim,
+          (long long)compress_ratio,
+          (unsigned long long)state_cache.shape()[2],
+          (unsigned long long)(2 * compressed_dim));
       return false;
     }
     return true;

@@ -65,11 +65,18 @@ class Operator<ReshapeAndCacheFlash, Device::Type::kAscend>
 
   bool capture_safe() const override { return use_fast_path_; }
 
+  // NOTE(infini): `Operator<Key>::Call` invokes `(*op)(handle, args...)` with the
+  // caller's exact argument types, which instantiates
+  // `operator()<TensorView, ...>(...)`.  This definition therefore must be an
+  // unconstrained member template (override dropped): the base class declares
+  // `operator()` as a *non-template* virtual, so an `override` here would
+  // (a) fail to compile and (b) emit a non-template symbol that the call site
+  // cannot use.  `Tensor` *is* `infini::rt::TensorView`.
   void operator()(const Tensor key, const Tensor value,
                   const Tensor slot_mapping, const Tensor /*k_scale*/,
                   const Tensor /*v_scale*/,
                   const std::string /*kv_cache_dtype*/, Tensor key_cache,
-                  Tensor value_cache) const override {
+                  Tensor value_cache) const {
     if (num_tokens_ == 0) return;
 
     auto stream = static_cast<aclrtStream>(stream_);

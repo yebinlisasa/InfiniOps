@@ -109,6 +109,13 @@ template <> class Operator<SparseAttnSharedkv, Device::Type::kAscend, 0> : publi
     metadata_cache_.release();
   }
   bool capture_safe() const override { return true; }
+  // NOTE(infini): `Operator<Key>::Call` invokes `(*op)(handle, args...)` with the
+  // caller's exact argument types, which instantiates
+  // `operator()<TensorView, ...>(...)`.  This definition therefore must be an
+  // unconstrained member template (override dropped): the base class declares
+  // `operator()` as a *non-template* virtual, so an `override` here would
+  // (a) fail to compile and (b) emit a non-template symbol that the call site
+  // cannot use.  `Tensor` *is* `infini::rt::TensorView`.
   void operator()(Tensor output, Tensor softmax_lse, const Tensor q,
       const Tensor ori_kv, const Tensor cmp_kv, const Tensor ori_sparse_indices,
       const Tensor cmp_sparse_indices, const Tensor ori_block_table,
@@ -116,7 +123,7 @@ template <> class Operator<SparseAttnSharedkv, Device::Type::kAscend, 0> : publi
       const Tensor cu_seqlens_ori_kv, const Tensor cu_seqlens_cmp_kv,
       const Tensor seqused_q, const Tensor seqused_kv, const Tensor sinks,
       const Tensor metadata, double, int64_t, int64_t, int64_t, int64_t,
-      int64_t, int64_t, int64_t, std::string, std::string, bool) const override {
+      int64_t, int64_t, int64_t, std::string, std::string, bool) const {
     set_input(0, t_q_, q, "SparseAttnSharedkv q");
     set_input(1, t_ori_kv_, ori_kv, "SparseAttnSharedkv ori_kv");
     set_input(2, t_cmp_kv_, cmp_kv, "SparseAttnSharedkv cmp_kv");

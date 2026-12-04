@@ -94,9 +94,10 @@ class Operator<HcPre, Device::Type::kAscend, 0> : public HcPre {
     }
     ascend::CheckAcl(
         aclnnHcPreGetWorkspaceSize(
-            t_x_, t_hc_fn_, t_hc_scale_, t_hc_base_, hc_mult,
+            t_x_, t_hc_fn_, t_hc_scale_, t_hc_base_,
+            /*preMixOptional*/ nullptr, hc_mult,
             hc_sinkhorn_iters, hc_eps, norm_eps, t_y_, t_post_, t_comb_,
-            &workspace_size_, &executor_),
+            /*preOutOptional*/ nullptr, &workspace_size_, &executor_),
         "HcPre workspace query");
     ascend::CheckAcl(aclSetAclOpExecutorRepeatable(executor_),
                      "HcPre repeatable executor");

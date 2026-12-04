@@ -98,8 +98,11 @@ class Operator<DeepseekV4MoeGatingTopK, Device::Type::kAscend, 0>
                      ? tid2eid_cache_.get(const_cast<void*>(tid2eid->data()))
                      : nullptr;
     ascend::CheckAcl(aclnnMoeGatingTopKHashGetWorkspaceSize(
-                         t_logits_, t_bias_, t_input_ids_, t_tid2eid_, topk_,
+                         t_logits_, t_bias_, t_input_ids_, t_tid2eid_,
+                         /*biasVlOptional*/ nullptr,
+                         topk_,
                          1, 1, 1, 0, 2, false, routed_scaling_factor_, 1e-20,
+                         /*imageSentinelLo*/ -1, /*imageSentinelCount*/ 0,
                          t_topk_weights_, t_topk_ids_, t_normalized_scores_,
                          &workspace_size_, &executor_),
                      "DeepseekV4MoeGatingTopK workspace query");
