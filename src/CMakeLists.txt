@@ -666,9 +666,27 @@ if(WITH_ASCEND)
         target_compile_definitions(
             infiniops PUBLIC INFINI_HAS_ASCEND_CUSTOM_TRANSFORMER=1)
         target_include_directories(
-            infiniops PUBLIC "${ASCEND_CUSTOM_TRANSFORMER_INCLUDE}")
+            infiniops BEFORE PUBLIC "${ASCEND_CUSTOM_TRANSFORMER_INCLUDE}")
         target_link_libraries(
             infiniops PUBLIC "${ASCEND_CUSTOM_TRANSFORMER_LIBRARY}")
+    endif()
+
+    set(ASCEND_CUSTOM_TRANSFORMER_R4_ROOT
+        "$ENV{INFINI_ASCEND_CUSTOM_OPAPI_ROOT_R4}")
+    if(ASCEND_CUSTOM_TRANSFORMER_R4_ROOT)
+        set(ASCEND_CUSTOM_TRANSFORMER_R4_INCLUDE
+            "${ASCEND_CUSTOM_TRANSFORMER_R4_ROOT}/op_api/include")
+        set(ASCEND_CUSTOM_TRANSFORMER_R4_LIBRARY
+            "${ASCEND_CUSTOM_TRANSFORMER_R4_ROOT}/op_api/lib/libcust_r4api.so")
+        if(NOT EXISTS "${ASCEND_CUSTOM_TRANSFORMER_R4_INCLUDE}/aclnnop/aclnn_hc_pre_norm.h" OR
+           NOT EXISTS "${ASCEND_CUSTOM_TRANSFORMER_R4_LIBRARY}")
+            message(FATAL_ERROR
+                "Invalid INFINI_ASCEND_CUSTOM_OPAPI_ROOT_R4: "
+                "${ASCEND_CUSTOM_TRANSFORMER_R4_ROOT}")
+        endif()
+        message(STATUS "Ascend custom transformer R4: ${ASCEND_CUSTOM_TRANSFORMER_R4_ROOT}")
+        target_include_directories(infiniops PUBLIC "${ASCEND_CUSTOM_TRANSFORMER_R4_INCLUDE}")
+        target_link_libraries(infiniops PUBLIC "${ASCEND_CUSTOM_TRANSFORMER_R4_LIBRARY}")
     endif()
 
     # ATB (Ascend Transformer Boost) — provides fused operators like

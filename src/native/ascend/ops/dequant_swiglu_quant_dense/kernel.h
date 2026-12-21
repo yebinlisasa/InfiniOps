@@ -64,7 +64,7 @@ class Operator<DequantSwigluQuantDense, Device::Type::kAscend, 0>
     auto* a = activation_cache_.get(const_cast<void*>(activation_scale.data()));
     auto* y = packed_cache_.get(packed.data());
     auto* s = scale_cache_.get(scale.data());
-    ascend::CheckAcl(aclnnDequantSwigluQuantV2GetWorkspaceSize(
+    ascend::CheckAcl(aclnnDequantSwigluQuantV2GetWorkspaceSize( 
                          x, w, a, nullptr, nullptr, nullptr, nullptr, true,
                          quant_mode_, ACL_INT8, round_mode_, -1, 1, clamp_, 1.0,
                          0.0, y, s, &workspace_size_, &executor_),
@@ -113,7 +113,7 @@ class Operator<DequantSwigluQuantDense, Device::Type::kAscend, 0>
     auto stream = static_cast<aclrtStream>(stream_);
     auto& arena = ascend::GetWorkspacePool().Ensure(stream, workspace_size_,
                                                     "dequant_swiglu_dense");
-    ascend::CheckAcl(aclnnDequantSwigluQuantV2(arena.buf, workspace_size_,
+    ascend::CheckAcl(aclnnDequantSwigluQuantV2( arena.buf, workspace_size_,
                                                executor_, stream),
                      "dense DequantSwigluQuant execution");
   }

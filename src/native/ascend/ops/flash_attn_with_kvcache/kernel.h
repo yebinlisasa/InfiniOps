@@ -16,6 +16,7 @@
 #include "base/flash_attn_with_kvcache.h"
 #include "capture_handle.h"
 #include "native/ascend/common.h"
+#include "native/ascend/error_.h"
 #include "native/ascend/runtime_.h"
 #include "native/ascend/workspace_pool_.h"
 #include "operator.h"

@@ -95,7 +95,7 @@ class Operator<GroupedMatmulSwigluQuantWeightNz, Device::Type::kAscend, 0>
         activation_scale_cache_.get(const_cast<void*>(activation_scale.data()));
     t_group_ends_ = group_ends_cache_.get(const_cast<void*>(group_ends.data()));
     ascend::CheckAcl(
-        aclnnGroupedMatmulSwigluQuantWeightNZGetWorkspaceSize(
+        aclnnGroupedMatmulSwigluQuantWeightNZGetWorkspaceSize( 
             t_x_, t_weight_, nullptr, nullptr, t_weight_scale_,
             t_activation_scale_, t_group_ends_, swiglu_limit_, t_output_,
             t_output_scale_, nullptr, &workspace_size_, &executor_),
@@ -133,7 +133,7 @@ class Operator<GroupedMatmulSwigluQuantWeightNz, Device::Type::kAscend, 0>
     auto stream = static_cast<aclrtStream>(stream_);
     auto& arena = ascend::GetWorkspacePool().Ensure(
         stream, workspace_size_, "grouped_matmul_swiglu_quant_weight_nz");
-    ascend::CheckAcl(aclnnGroupedMatmulSwigluQuantWeightNZ(
+    ascend::CheckAcl(aclnnGroupedMatmulSwigluQuantWeightNZ( 
                          arena.buf, workspace_size_, executor_, stream),
                      "DeepseekV4 fused SwiGlu matmul execution");
 #else

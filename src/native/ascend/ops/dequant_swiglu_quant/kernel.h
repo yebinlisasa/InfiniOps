@@ -63,7 +63,7 @@ class Operator<DequantSwigluQuant, Device::Type::kAscend, 0>
     t_group_index_ =
         group_index_cache_.get(const_cast<void*>(group_index.data()));
     char* quant_mode = const_cast<char*>("dynamic");
-    ascend::CheckAcl(aclnnDequantSwigluQuantGetWorkspaceSize(
+    ascend::CheckAcl(aclnnDequantSwigluQuantGetWorkspaceSize( 
                          t_x_, t_weight_scale_, t_activation_scale_, nullptr,
                          nullptr, nullptr, t_group_index_, true, quant_mode,
                          t_out_, t_out_scale_, &workspace_size_, &executor_),
@@ -120,7 +120,7 @@ class Operator<DequantSwigluQuant, Device::Type::kAscend, 0>
     auto& arena = ascend::GetWorkspacePool().Ensure(stream, workspace_size_,
                                                     "dequant_swiglu_quant");
     ascend::CheckAcl(
-        aclnnDequantSwigluQuant(arena.buf, workspace_size_, executor_, stream),
+        aclnnDequantSwigluQuant( arena.buf, workspace_size_, executor_, stream),
         "DequantSwigluQuant execution");
   }
 

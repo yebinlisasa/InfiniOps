@@ -15,6 +15,8 @@
 #include "native/ascend/workspace_pool_.h"
 #endif
 
+#include "native/ascend/custom_opapi_symbol_.h"
+
 namespace infini::ops {
 
 #ifdef INFINI_HAS_ASCEND_CUSTOM_TRANSFORMER
@@ -135,7 +137,7 @@ class Operator<Compressor, Device::Type::kAscend, 0> : public Compressor {
     const auto state_stride_dim0 =
         static_cast<int64_t>(state_cache.strides()[0]);
     ascend::CheckAcl(
-        aclnnCompressorGetWorkspaceSize(
+        ascend::RequireCustomOpApiSymbol<decltype(&aclnnCompressorGetWorkspaceSize)>("aclnnCompressorGetWorkspaceSize")( 
             t_x_, t_wkv_, t_wgate_, t_state_cache_, t_ape_, t_norm_weight_,
             t_rope_sin_, t_rope_cos_, t_state_block_table_, t_cu_seqlens_,
             nullptr, t_start_pos_, rope_head_dim, compress_ratio, coff,
@@ -200,7 +202,7 @@ class Operator<Compressor, Device::Type::kAscend, 0> : public Compressor {
     auto& arena = ascend::GetWorkspacePool().Ensure(stream, workspace_size_,
                                                     "compressor");
     ascend::CheckAcl(
-        aclnnCompressor(arena.buf, workspace_size_, executor_, stream),
+        ascend::RequireCustomOpApiSymbol<decltype(&aclnnCompressor)>("aclnnCompressor")( arena.buf, workspace_size_, executor_, stream),
         "Compressor execution");
   }
 
