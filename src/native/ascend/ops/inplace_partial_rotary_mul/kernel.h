@@ -16,6 +16,8 @@
 #include "native/ascend/workspace_pool_.h"
 #endif
 
+#include "native/ascend/custom_opapi_symbol_.h"
+
 namespace infini::ops {
 
 #ifdef INFINI_HAS_ASCEND_CUSTOM_TRANSFORMER
@@ -53,7 +55,7 @@ class Operator<InplacePartialRotaryMul, Device::Type::kAscend, 0>
     if (slice_array_ == nullptr) {
       throw std::runtime_error("InplacePartialRotaryMul slice creation failed");
     }
-    ascend::CheckAcl(aclnnInplacePartialRotaryMulGetWorkspaceSize(
+    ascend::CheckAcl(ascend::RequireCustomOpApiSymbol<decltype(&aclnnInplacePartialRotaryMulGetWorkspaceSize)>("aclnnInplacePartialRotaryMulGetWorkspaceSize")( 
                          t_x_, t_cos_, t_sin_, mode, slice_array_,
                          &workspace_size_, &executor_),
                      "InplacePartialRotaryMul workspace query");
@@ -89,7 +91,7 @@ class Operator<InplacePartialRotaryMul, Device::Type::kAscend, 0>
     auto stream = static_cast<aclrtStream>(stream_);
     auto& arena = ascend::GetWorkspacePool().Ensure(
         stream, workspace_size_, "inplace_partial_rotary_mul");
-    ascend::CheckAcl(aclnnInplacePartialRotaryMul(arena.buf, workspace_size_,
+    ascend::CheckAcl(ascend::RequireCustomOpApiSymbol<decltype(&aclnnInplacePartialRotaryMul)>("aclnnInplacePartialRotaryMul")( arena.buf, workspace_size_,
                                                   executor_, stream),
                      "InplacePartialRotaryMul execution");
   }

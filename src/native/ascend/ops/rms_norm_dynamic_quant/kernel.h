@@ -12,6 +12,8 @@
 #include "native/ascend/workspace_pool_.h"
 #include "operator.h"
 
+#include "native/ascend/custom_opapi_symbol_.h"
+
 namespace infini::ops {
 
 template <>
@@ -66,7 +68,7 @@ class Operator<RmsNormDynamicQuant, Device::Type::kAscend, 0>
     t_scale2_ = scale2_cache_.get(scale2.data());
     t_input_ = input_cache_.get(const_cast<void*>(input.data()));
     t_gamma_ = gamma_cache_.get(const_cast<void*>(gamma.data()));
-    ascend::CheckAcl(aclnnRmsNormDynamicQuantGetWorkspaceSize(
+    ascend::CheckAcl(ascend::RequireCustomOpApiSymbol<decltype(&aclnnRmsNormDynamicQuantGetWorkspaceSize)>("aclnnRmsNormDynamicQuantGetWorkspaceSize")( 
                          t_input_, t_gamma_, nullptr, nullptr, nullptr,
                          epsilon_, nullptr, int64_t{0}, t_packed_, t_packed2_,
                          t_scale_, t_scale2_, &workspace_size_, &executor_),
@@ -117,7 +119,7 @@ class Operator<RmsNormDynamicQuant, Device::Type::kAscend, 0>
     auto& arena = ascend::GetWorkspacePool().Ensure(stream, workspace_size_,
                                                     "rms_norm_dynamic_quant");
     ascend::CheckAcl(
-        aclnnRmsNormDynamicQuant(arena.buf, workspace_size_, executor_, stream),
+        ascend::RequireCustomOpApiSymbol<decltype(&aclnnRmsNormDynamicQuant)>("aclnnRmsNormDynamicQuant")( arena.buf, workspace_size_, executor_, stream),
         "RmsNormDynamicQuant execution");
   }
 
